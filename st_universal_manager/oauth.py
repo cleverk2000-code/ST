@@ -46,7 +46,7 @@ def callback_target(port,value):
     if u.scheme!="http" or u.netloc!="localhost:"+str(port) or u.path!="/finish" or u.fragment or len(value)>4096:
         raise ValueError("Paste the localhost callback URL from this login")
     q=parse_qs(u.query,keep_blank_values=True,strict_parsing=True)
-    if set(q)!={"code"} or len(q["code"])!=1 or not re.fullmatch(r"[A-Za-z0-9._~+/-]{1,2048}",q["code"][0]):
+    if set(q)!={"code"} or len(q["code"])!=1 or not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,2048}",q["code"][0]):
         raise ValueError("Invalid or denied login callback; start again")
     return "http://127.0.0.1:"+str(port)+"/finish?"+urlencode({"code":q["code"][0]})
 
