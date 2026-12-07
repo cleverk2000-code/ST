@@ -1,3 +1,8 @@
+## 0.1.9
+- Pace initial device availability and MQTT sends; back off repeated short-lived connections and restart a failed SDK worker even with unchanged settings.
+- Handle confirmed partial TCP writes with bounded retries and log sanitized disconnect reasons. Preserve existing family, MQTT topics, discovery unique IDs and relay commands.
+- Regression tests cover eight-switch startup, reconnect, fatal worker failure and partial writes. Switch-family deployment and physical-hub verification still required.
+
 ## 0.1.8
 - Add TS011F Power Restore preference to power-metering switch profiles; writes only for TS011F / _TZ3000_5f43h46b on the official Zigbee Switch overlay. Default unchanged; off/on/restore map to Tuya OnOff 0x8002 Enum8 values 0/1/2.
 - No immediate relay command, periodic restore writes, or changes to MQTT discovery identities; keep existing power polling. Persist last submitted choice, not verified device state. Other models ignore the preference.
