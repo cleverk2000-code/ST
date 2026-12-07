@@ -140,6 +140,10 @@ def copy_bridge_modules(module,family):
         data=re.sub(pattern,lambda m:m.group(1) if family=="st-zigbee-switch" else "",data)
         if "-- TUYA_POWER_RESTORE_BEGIN" in data or "-- TUYA_POWER_RESTORE_END" in data:
             raise ValueError("Unbalanced power restore markers")
+        # The sensor package is near the SDK expanded-size ceiling. Remove only
+        # full-line Lua comments from our own bridge after marker processing.
+        if family=="zcl-sensors" and p.name=="bridge.lua":
+            data=re.sub(r"(?m)^[ \\t]*--[^\\n]*\\n", "", data)
         (module/p.name).write_bytes(data.encode("utf-8"))
 def archive_path(cache):
     cache.mkdir(parents=True,exist_ok=True)
