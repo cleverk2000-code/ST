@@ -76,19 +76,27 @@ def normalize(x):
     if isinstance(x,dict):return normalize(x["items"]) if "items" in x else [x]
     return []
 class CLI:
-    def __init__(self,token):
-        if not token_valid(token):raise ValueError("Enter a valid temporary PAT")
+    def __init__(self,token=None):
+        if token is not None and not token_valid(token):raise ValueError("Enter a valid temporary PAT")
+        if token is None:
+            import oauth
+            if not oauth.saved(DATA):raise ValueError("Samsung login required")
         self.token=token
     def run(self,args,as_json=False):
-        cmd=["smartthings",*args,"--token",self.token]
+        import oauth
+        cmd=["smartthings",*args,"--profile","default"]
+        if self.token is not None:cmd+=["--token",self.token]
         if as_json:cmd+=["-j"]
         try:
-            p=subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding="utf-8",errors="replace",timeout=180,env={**os.environ,"NO_COLOR":"1","CI":"true"})
+            with tempfile.TemporaryDirectory(prefix="st-cli-log-") as logs:
+                # PAT fallback has an isolated ephemeral home; it cannot override OAuth credentials.
+                env=oauth.auth_env(DATA if self.token is None else Path(logs)/"pat",Path(logs)/"logs")
+                p=subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding="utf-8",errors="replace",timeout=180,env=env,umask=0o077)
         except subprocess.TimeoutExpired:raise RuntimeError(args[0]+": timed out; verify server state before retry") from None
         if p.returncode:
-            # Never include arbitrary CLI output: can contain credentials or device information.
             status=re.search(r"\b(400|401|403|404|409|422|429|500|502|503)\b",p.stderr+" "+p.stdout)
-            raise RuntimeError(args[0]+": failed"+(" (HTTP "+status.group(1)+")" if status else "")+"; verify PAT permissions and server state")
+            hint="verify PAT permissions and server state" if self.token is not None else "check Samsung login/Edge permissions and server state; re-login if required"
+            raise RuntimeError(args[0]+": failed"+(" (HTTP "+status.group(1)+")" if status else "")+"; "+hint)
         if as_json:
             try:return json.loads(p.stdout.lstrip("\ufeff").strip())
             except ValueError:raise RuntimeError(args[0]+": expected JSON output") from None
