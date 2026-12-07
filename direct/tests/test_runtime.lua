@@ -395,3 +395,77 @@ local attrs=latest_attrs()
 assert(attrs:find("DP77",1,true) and attrs:find("0000002A",1,true) and attrs:find("DP101",1,true))
 assert(attrs:find("last_report_at",1,true) and attrs:find("last_query_at",1,true))
 print("Manual radar query, cooldown, and cumulative diagnostics passed")
+
+
+-- Regression: reconnect with eight switches must not burst all initial offline frames
+-- before giving the socket a chance to drain. Model a constrained socket, not the real hub.
+now,workers,devices,sent,connections=0,{},{},{},{}
+local orig_tcp=socket.tcp
+local startup_failures=0
+socket.tcp=function()
+ local sock=orig_tcp()
+ local send,receive=sock.send,sock.receive
+ local offline_burst=0
+ function sock:receive(n) offline_burst=0;return receive(self,n) end
+ function sock:send(data)
+  local h,b=wire.pop(data)
+  if h and math.floor(h/16)==3 then
+   local t,v=wire.decode_publish(h,b)
+   if v=="offline" and (t:sub(-10)=="/available" or t:sub(-13)=="/availability") then
+    offline_burst=offline_burst+1
+    if offline_burst>6 then startup_failures=startup_failures+1;return nil,"timeout" end
+   end
+  end
+  return send(self,data)
+ end
+ return sock
+end
+local many={}
+for i=1,8 do
+ local d=device("burst-"..i,i==1,{main=component("main",{"switch"})})
+ d:emit_event(event("switch","switch","off"));many[i]=d
+end
+sdklist=many
+local burst_state=bridge.attach(sdk,"st-zigbee-switch")
+scheduled()
+for i=1,60 do pump(1);for _,d in ipairs(many)do drain(d)end end
+local burst_root="st-direct/home/st-zigbee-switch"
+assert(startup_failures==0 and #connections==1 and count(burst_root.."/availability","online")>0)
+for _,d in ipairs(many) do assert(count(burst_root.."/"..d.id.."/available","online")>0) end
+connections[#connections].closed=true
+for i=1,120 do pump(1);for _,d in ipairs(many)do drain(d)end end
+assert(#connections>=2 and startup_failures==0 and count(burst_root.."/availability","online")>=2)
+socket.tcp=orig_tcp
+print("paced eight-switch startup and reconnect passed")
+
+-- Regression: a fatal socket factory failure must not leave unchanged
+-- SDK configuration permanently disconnected.
+now,workers,devices,sent,connections=0,{},{},{},{}
+local once=true
+socket.tcp=function()
+ if once then once=false;error("simulated factory failure") end
+ return orig_tcp()
+end
+sdklist={many[1]}
+local recovered=bridge.attach(sdk,"st-test-recover")
+scheduled();pump(2)
+assert(recovered.worker==nil and recovered.session==nil)
+scheduled()
+for i=1,30 do pump(1);drain(many[1]) end
+assert(recovered.session and recovered.session.ready and count("st-direct/home/st-test-recover/availability","online")>0)
+socket.tcp=orig_tcp
+print("SDK worker restart with unchanged configuration passed")
+
+-- Regression: retry only the confirmed unsent suffix after a partial send.
+local tr=require "st_mqtt.transport"
+local seen={}
+local partial_sock={send=function(_,data)
+ seen[#seen+1]=data
+ if #seen==1 then return nil,"timeout",2 end
+ return #data
+end}
+tr.send(partial_sock,"abcdef")
+assert(#seen==2 and seen[1]=="abcdef" and seen[2]=="cdef")
+local stalled={send=function()return nil,"timeout",0 end}
+assert(not pcall(tr.send,stalled,"abc"))
+print("bounded partial TCP writes passed")
