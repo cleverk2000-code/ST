@@ -1,3 +1,9 @@
+## 0.2.0
+- Add Samsung account OAuth as the default authentication method using pinned official CLI PKCE, refresh and credential storage; preserve optional temporary PAT fallback.
+- Headless HA ingress login: open official Samsung URL on the phone, then paste the matching localhost callback URL only into the same admin session. No public callback port or password collection.
+- Store the CLI OAuth home under /data/oauth-cli (private permissions; backups may contain tokens); do not persist CLI logs. Local credential deletion and login cancellation available.
+- Preserve package keys, device identities, MQTT configuration, and existing update checks. Keep 0.1.9 runtime fixes. Live Samsung authentication and Edge deployment require user verification.
+
 ## 0.1.9
 - Pace initial device availability and MQTT sends; back off repeated short-lived connections and restart a failed SDK worker even with unchanged settings.
 - Handle confirmed partial TCP writes with bounded retries and log sanitized disconnect reasons. Preserve existing family, MQTT topics, discovery unique IDs and relay commands.
