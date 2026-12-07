@@ -1,4 +1,4 @@
-# ST Universal Manager — 0.1.8 개발 후보
+# ST Universal Manager — 0.1.9 개발 후보
 HA OS/Supervised의 amd64/aarch64용 관리 애드온. 기존 Edge 런타임은 변경하지 않고 별도 관리 UI를 추가합니다.
 
 설치: HA 설정 → 앱(애드온) → 앱 스토어 → 저장소 → https://github.com/cleverk2000-code/ST 추가 → ST Universal Manager 설치 → 시작 → 웹 UI 열기. Docker 이미지 빌드 시 npm/GitHub 연결 필요. HA OS/Supervised가 아닌 HA Container/Core는 앱을 지원하지 않습니다.
@@ -13,3 +13,6 @@ PC 필요 없음: 스마트폰에서 SmartThings 임시 PAT 발급 후 웹 UI에
 
 ### TS011F 정전 복구 설정 (0.1.8)
 `st-zigbee-switch`만 업데이트한 후 SmartThings 기기 설정의 `TS011F Power Restore`에서 `Always on`, `Always off`, `Restore previous state` 중 원하는 값을 선택합니다. 초기값 `Keep existing setting`은 전원 동작을 변경하지 않습니다. 공유 전력측정 스위치 프로필에 설정이 표시될 수 있으나 실제 쓰기는 TS011F / _TZ3000_5f43h46b에만 수행합니다. Tuya OnOff 0x8002 설정 명령만 전송하며 릴레이 즉시 ON/OFF는 하지 않습니다. 마지막 전송값은 실제 기기 확인값이 아닙니다. 다시 보내려면 Keep existing setting으로 변경하고 약 3초 이상 기다린 후 원하는 값을 다시 선택하세요. 실제 전원 복구를 안전한 상태에서 검증하세요. 기기 제조사의 무인 재가동 허용 여부도 확인하세요.
+
+### MQTT reconnect fix (0.1.9)
+Update only `st-zigbee-switch` initially. Keep the original hub/channel, package key, MQTT configuration and site; do not delete existing devices or discovery entities. Use a valid temporary PAT, check the existing driver, preflight, then apply the update. Verify real broker heartbeat and switch state reports after deployment. Reconnect pacing and worker recovery were simulated; the exact original hub-side exception remains unconfirmed.
