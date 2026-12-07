@@ -7,6 +7,13 @@ local wire=require "st_mqtt.wire"
 local transport=require "st_mqtt.transport"
 local model=require "st_mqtt.model"
 local M={}
+local function failure_kind(err)
+ local e=tostring(err)
+ for _,code in ipairs({"send_timeout","send_closed","send_failed","short_write","receive_closed","receive_failed","invalid_read_type","PINGRESP timeout","handshake timeout","CONNACK","SUBACK","unexpected packet","packet too large","invalid remaining length","truncated topic","invalid topic","unsupported QoS","truncated packet id","invalid packet id"}) do
+  if e:find(code,1,true) then return code end
+ end
+ return "internal_error"
+end
 local function protected(fn,...)
  local ok,result=pcall(fn,...)
  if not ok then log.warn("ST Direct: bridge operation failed; original Zigbee operation retained") end
@@ -327,14 +334,14 @@ local function send_pending(c,sock)
   for t,m in pairs(c.pending) do
    local is_avail=t:sub(-10)=="/available"
    local p=is_avail and (m.value=="offline" and 1 or 3) or 2
-   if p==priority and n<24 then
+   if p==priority and n<4 then
     transport.send(sock,wire.publish(t,m.value,m.retain))
     if c.pending[t]==m then c.pending[t]=nil end
     n=n+1
    end
   end
  end
- for _=1,math.min(#c.events,16) do
+ for _=1,math.min(#c.events,4) do
   local ev=table.remove(c.events,1);transport.send(sock,wire.publish(ev.topic,ev.value,false))
  end
 end
@@ -345,6 +352,7 @@ local function run_session(s,c,sock)
  sock:settimeout(1)
  local buf,phase,deadline="",1,socket.gettime()+10
  local ping,pong,heartbeat,next_snapshot=0,nil,0,0
+ local boot,boot_index,connected_at=nil,1,nil
  while not c.cancel do
   if c.stopping then
    send_pending(c,sock)
@@ -361,17 +369,11 @@ local function run_session(s,c,sock)
     transport.send(sock,wire.subscribe(c.prefix.."/+/+/cmd/+","homeassistant/status"));phase=2;deadline=socket.gettime()+10
    elseif phase==2 then
     assert(h==0x90 and #b==4 and b:sub(1,2)==wire.u16(1) and b:byte(3)<=1 and b:byte(4)<=1,"SUBACK")
-    phase=3;c.ready=true;c.was_ready=true
-    -- Clear online flag before any snapshots and discovery. LWT covers sudden disconnects.
+    phase=3;c.ready=true;connected_at=socket.gettime()
+    -- Keep group offline until paced device initialization has completed.
+    boot={};for id in pairs(s.devices) do boot[#boot+1]=id end;table.sort(boot)
     transport.send(sock,wire.publish(c.prefix.."/availability","offline",true))
-    for _,rec in pairs(s.devices) do
-     transport.send(sock,wire.publish(c.prefix.."/"..rec.device.id.."/available","offline",true))
-     refresh(s,c,rec.device,rec,true)
-    end
-    for t in pairs(s.tombstones[c.prefix] or {}) do put(c,t,"") end
-    transport.send(sock,wire.publish(c.prefix.."/availability","online",true))
     ping=socket.gettime()+10;heartbeat=0;next_snapshot=socket.gettime()+30
-    log.info("ST Direct MQTT connected")
    elseif math.floor(h/16)==3 then
     local t,v,id,retained=wire.decode_publish(h,b)
     local duplicate=false
@@ -392,13 +394,32 @@ local function run_session(s,c,sock)
   local now=socket.gettime()
   if phase~=3 then assert(now<deadline,"handshake timeout")
   else
-   if now>=heartbeat then transport.send(sock,wire.publish(c.prefix.."/heartbeat",tostring(os.time()),false));heartbeat=now+15 end
    if pong and now>=pong then error("PINGRESP timeout") end
    if not pong and now>=ping then transport.send(sock,wire.frame(0xC0,""));pong=now+8;ping=now+10 end
-   send_pending(c,sock)
-   if now>=next_snapshot then
-    for _,rec in pairs(s.devices) do refresh(s,c,rec.device,rec,false) end
-    next_snapshot=now+30
+   if boot then
+    local id=boot[boot_index]
+    if id then
+     local rec=s.devices[id]
+     if rec then
+      transport.send(sock,wire.publish(c.prefix.."/"..id.."/available","offline",true))
+      refresh(s,c,rec.device,rec,true)
+     end
+     boot_index=boot_index+1
+     socket.sleep(0.02)
+    else
+     for t in pairs(s.tombstones[c.prefix] or {}) do put(c,t,"") end
+     transport.send(sock,wire.publish(c.prefix.."/availability","online",true))
+     boot=nil;next_snapshot=now+30
+     log.info("ST Direct MQTT connected")
+    end
+   else
+    if now-connected_at>=30 then c.was_ready=true end
+    if now>=heartbeat then transport.send(sock,wire.publish(c.prefix.."/heartbeat",tostring(os.time()),false));heartbeat=now+15 end
+    send_pending(c,sock)
+    if now>=next_snapshot then
+     for _,rec in pairs(s.devices) do refresh(s,c,rec.device,rec,false) end
+     next_snapshot=now+30
+    end
    end
   end
  end
@@ -410,9 +431,9 @@ local function run(s,c)
   c.ready=false;c.was_ready=false;c.pending={};c.events={};c.epoch={};c.received={};c.received_order={}
   local sock=socket.tcp()
   if sock then
-   local ok=pcall(run_session,s,c,sock)
+   local ok,err=pcall(run_session,s,c,sock)
    pcall(function() sock:close() end)
-   if not ok and not c.cancel then log.warn("ST Direct MQTT disconnected; reconnecting") end
+   if not ok and not c.cancel then log.warn("ST Direct MQTT disconnected: "..failure_kind(err).."; reconnecting") end
    if c.stopping then c.cancel=true end
   end
   c.ready=false
@@ -430,23 +451,25 @@ local function reconfigure(s)
   elseif p then chosen=p end
  end
  if invalid then chosen=nil;log.warn("ST Direct: invalid or conflicting MQTT settings; MQTT disabled") end
- if same(chosen,s.config) then return end
+ if same(chosen,s.config) and (not chosen or s.worker or s.starting_generation==s.generation) then return end
  s.config=chosen;s.generation=s.generation+1;local generation=s.generation
  if s.session then
   local old=s.session
   if old.ready then old.stopping=true;old.stop_deadline=socket.gettime()+3;old.events={} else old.cancel=true end
  end
  if not chosen then return end
- cosock.spawn(function()
+ s.starting_generation=generation
+ local spawned=pcall(cosock.spawn,function()
   while s.worker do socket.sleep(0.25) end
   if generation~=s.generation then return end
   local c={config=chosen,prefix="st-direct/"..chosen.site.."/"..s.family,ready=false,pending={},events={}}
-  s.worker=c;s.session=c
-  local ok=pcall(run,s,c)
+  s.worker=c;s.session=c;s.starting_generation=nil
+  local ok,err=pcall(run,s,c)
   if s.session==c then s.session=nil end
   s.worker=nil
-  if not ok then log.warn("ST Direct worker ended") end
+  if not ok then log.warn("ST Direct worker ended: "..failure_kind(err)) end
  end,"st-direct-mqtt")
+ if not spawned and s.starting_generation==generation then s.starting_generation=nil end
 end
 local function track(s,driver,d)
  if not trackable(s,d) then return end
