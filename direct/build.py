@@ -140,9 +140,14 @@ def copy_bridge_modules(module,family):
         data=re.sub(pattern,lambda m:m.group(1) if family=="st-zigbee-switch" else "",data)
         if "-- TUYA_POWER_RESTORE_BEGIN" in data or "-- TUYA_POWER_RESTORE_END" in data:
             raise ValueError("Unbalanced power restore markers")
-        # Compact only our full-line comments in the constrained ZCL sensors package.
-        if family=="zcl-sensors" and p.name=="bridge.lua":
-            data=re.sub(r"(?m)^[ \t]*--[^\n]*\n", "", data)
+        # Only our short-string Lua modules: remove comments/indentation, not tokens.
+        # Keep the two exact anchors used by the manager's local MQTT config patch.
+        if family=="zcl-sensors":
+            if re.search(r"\[=*\[|\\\n|\\z",data):
+                raise ValueError("Review multiline Lua before compacting "+p.name)
+            data=re.sub(r"(?m)^[ \t]*--[^\n]*\n","",data)
+            anchors={" local chosen,invalid=nil,false"," for _,rec in pairs(s.devices) do"}
+            data="\n".join(line if line in anchors or line.startswith(" if invalid then chosen=nil;log.warn(") else line.lstrip(" \t") for line in data.split("\n"))
         (module/p.name).write_bytes(data.encode("utf-8"))
 def archive_path(cache):
     cache.mkdir(parents=True,exist_ok=True)
