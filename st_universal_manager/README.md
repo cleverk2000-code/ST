@@ -1,4 +1,4 @@
-# ST Universal Manager — 0.2.0 개발 후보
+# ST Universal Manager — 0.2.1 개발 후보
 HA OS/Supervised의 amd64/aarch64용 관리 애드온. 기존 Edge 런타임은 변경하지 않고 별도 관리 UI를 추가합니다.
 
 설치: HA 설정 → 앱(애드온) → 앱 스토어 → 저장소 → https://github.com/cleverk2000-code/ST 추가 → ST Universal Manager 설치 → 시작 → 웹 UI 열기. Docker 이미지 빌드 시 npm/GitHub 연결 필요. HA OS/Supervised가 아닌 HA Container/Core는 앱을 지원하지 않습니다.
@@ -16,3 +16,6 @@ PC 필요 없음: HA 관리 UI에서 삼성 계정 OAuth 로그인(기본)을 �
 
 ### MQTT reconnect fix (0.1.9)
 Update only `st-zigbee-switch` initially. Keep the original hub/channel, package key, MQTT configuration and site; do not delete existing devices or discovery entities. Use a valid temporary PAT, check the existing driver, preflight, then apply the update. Verify real broker heartbeat and switch state reports after deployment. Reconnect pacing and worker recovery were simulated; the exact original hub-side exception remains unconfirmed.
+
+### MQTT stability hardening (0.2.1)
+OAuth remains unchanged. A 5-second watchdog checks worker progress; after 40 seconds without progress it cancels and attempts to close the stalled socket, and recreates the worker after the previous worker exits. It cannot recover a frozen entire Edge process. State updates use a fair, coalescing queue, prioritizing offline flags and fresh button events, with four queued sends per cycle and a 5-second button event expiry. Cache/snapshot errors are isolated to the affected device; retry at the next snapshot. Availability is not an independent Zigbee liveness probe. Keep the existing packageKey, site, hub/channel and MQTT settings. Install each existing driver family separately and verify operation before proceeding. No re-pairing or removal is required. The manager update alone does not install updated Edge drivers.
