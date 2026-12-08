@@ -158,11 +158,11 @@ print("direct runtime simulation passed")
 local sdkdev=device("sdk-device",true,{main=component("main",{"switch","powerMeter"})})
 sdkdev:emit_event(event("switch","switch","off"))
 local sdklist={sdkdev}
-local scheduled,power_tick
+local scheduled,power_tick,watch_tick
 local injected={}
 local sdk={}
 function sdk:get_devices()return sdklist end
-function sdk:call_on_schedule(interval,cb) if interval==3 then scheduled=cb elseif interval==10 then power_tick=cb else error("unexpected interval") end end
+function sdk:call_on_schedule(interval,cb) if interval==3 then scheduled=cb elseif interval==10 then power_tick=cb elseif interval==5 then watch_tick=cb else error("unexpected interval") end end
 function sdk:inject_capability_command(d,c)injected[#injected+1]={id=d.id,command=c.command,component=c.component,args=c.named_args}end
 local sdkstate=bridge.attach(sdk,"st-test")
 assert(scheduled and next(sdkstate.devices)==nil)
@@ -469,3 +469,86 @@ assert(#seen==2 and seen[1]=="abcdef" and seen[2]=="cdef")
 local stalled={send=function()return nil,"timeout",0 end}
 assert(not pcall(tr.send,stalled,"abc"))
 print("bounded partial TCP writes passed")
+
+
+-- Independent watchdog on a wonjj-style lifecycle adapter, not only SDK inventory.
+now,workers,devices,sent,connections=0,{},{},{},{}
+local tick
+local wd={call_on_schedule=function(_,interval,cb,name)
+ assert(interval==5 and name=="st-direct-watchdog");assert(tick==nil);tick=cb
+end}
+local wddev=device("watch-dev",true,{main=component("main",{"switch","button"})})
+wddev:emit_event(event("switch","switch","off"))
+local wt={capability_handlers={switch={on=command,off=command}}}
+local ws=bridge.wrap(wt,"zcl-controls")
+local fail_once=true
+socket.tcp=function()
+ if fail_once then fail_once=false;error("fatal factory error") end
+ return orig_tcp()
+end
+wt.lifecycle_handlers.init(wd,wddev);pump(2)
+assert(tick and ws.worker==nil)
+tick()
+for i=1,24 do pump(1);drain(wddev) end
+assert(ws.session and ws.session.ready and #connections==1)
+local old_worker=ws.worker;local old_sock=connections[1]
+now=now+45;tick()
+assert(old_worker.cancel and not old_worker.ready and old_sock.closed)
+pump(6);assert(ws.worker==nil)
+tick()
+for i=1,24 do pump(1);drain(wddev) end
+assert(ws.worker~=old_worker and ws.session.ready and #connections==2)
+socket.tcp=orig_tcp
+print("wonjj watchdog worker restart and stalled-socket cancellation passed")
+
+-- FIFO/coalescing queue with bounded per-cycle traffic, fresh button priority.
+local wb="st-direct/home/zcl-controls/watch-dev/main/state/button"
+local base_events=count(wb)
+wddev:emit_event(event("button","button","pushed"))
+now=now+6;pump(8)
+assert(count(wb)==base_events,"stale event must not be replayed")
+-- Inject a controlled backlog with the same pending-entry shape as put().
+local c=ws.session
+for i=1,20 do c.sequence=c.sequence+1;c.pending["test/backlog/"..i]={value="x",retain=true,seq=c.sequence} end
+wddev:emit_event(event("button","button","pushed"))
+local initial=#sent
+pump(1)
+-- One pump may yield before or after send; give the worker another iteration.
+pump(2)
+assert(count(wb)==base_events+1,"fresh button must not starve behind state backlog")
+for i=1,30 do pump(1) end
+local seq={}
+for i=initial+1,#sent do
+ local n=sent[i].topic:match("^test/backlog/(%d+)$")
+ if n then seq[#seq+1]=tonumber(n) end
+end
+assert(#seq==20,"all pending topics eventually sent")
+for i,n in ipairs(seq) do assert(i==n,"oldest topic first") end
+print("fair queue and stale/fresh event regression passed")
+
+-- A failing device cache read must not take down other devices; recovery is local.
+now,workers,devices,sent,connections=0,{},{},{},{}
+local good=device("healthy-device",true,{main=component("main",{"switch"})})
+local bad=device("bad-device",false,{main=component("main",{"switch","powerMeter"})})
+good:emit_event(event("switch","switch","on"))
+bad:emit_event(event("switch","switch","off"));bad:emit_event(event("powerMeter","power",7,"W"))
+local getter=bad.get_latest_state
+function bad:get_latest_state(comp,cap,attr)
+ if cap=="powerMeter" then error("bad cache field") end
+ return getter(self,comp,cap,attr)
+end
+local it={capability_handlers={switch={on=command,off=command}}}
+local iso=bridge.wrap(it,"zcl-plugs")
+it.lifecycle_handlers.init(drv,good);it.lifecycle_handlers.init(drv,bad)
+for i=1,40 do pump(1);drain(good);drain(bad) end
+local ir="st-direct/home/zcl-plugs"
+assert(iso.session.ready and #connections==1)
+assert(count(ir.."/healthy-device/available","online")>0)
+assert(count(ir.."/bad-device/available","online")==0)
+assert(count(ir.."/bad-device/main/state/switch","OFF")>0,"other field still transmitted")
+bad.get_latest_state=getter
+it.lifecycle_handlers.infoChanged(drv,bad)
+for i=1,30 do pump(1);drain(good);drain(bad) end
+assert(count(ir.."/bad-device/available","online")>0 and count(ir.."/bad-device/main/state/power","7")>0)
+assert(#connections==1,"device recovery must not reconnect family")
+print("per-device cache error isolation and recovery passed")
