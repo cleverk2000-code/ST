@@ -54,7 +54,11 @@ local function client_id(prefix)
  return string.format("std-%08x",h)
 end
 local function put(c,t,v,retain)
- if c and c.ready then c.pending[t]={value=v,retain=retain~=false} end
+ if c and c.ready and not c.cancel then
+  local old=c.pending[t]
+  c.sequence=(c.sequence or 0)+1
+  c.pending[t]={value=v,retain=retain~=false,seq=old and old.seq or c.sequence}
+ end
 end
 local function current(s,c) return s.session==c and c.ready and not c.cancel and not c.stopping end
 -- Read-only diagnostics for the two exact HOBEIAN TS0601 fingerprints.
@@ -197,7 +201,7 @@ local function update_state(s,c,d,rec,component,cap,attr,value,unit)
   if e.component==component then
    if cap=="button" and attr=="button" and e.config.state_topic and e.config.device_class=="button" then
     local v=model.state("button",value)
-    if v and #c.events<128 then c.events[#c.events+1]={topic=e.base.."/state/button",value=json.encode({event_type=v}),id=d.id} end
+    if v and #c.events<128 then c.events[#c.events+1]={topic=e.base.."/state/button",value=json.encode({event_type=v}),id=d.id,at=socket.gettime()} end
    end
    for field,spec in pairs(e.reads) do
     if spec[1]==cap and spec[2]==attr then
@@ -217,32 +221,45 @@ local function update_state(s,c,d,rec,component,cap,attr,value,unit)
 end
 local function snapshot(s,c,d,rec)
  if not current(s,c) or s.devices[d.id]~=rec or not exported(d) then return end
+ local healthy=true
  for _,e in pairs(rec.entities or {}) do
   for _,spec in pairs(e.reads) do
-   local v,state=d:get_latest_state(e.component,spec[1],spec[2])
-   if v~=nil then update_state(s,c,d,rec,e.component,spec[1],spec[2],v,type(state)=="table" and state.unit or nil) end
+   local ok,v,state=pcall(d.get_latest_state,d,e.component,spec[1],spec[2])
+   if not ok then healthy=false
+   elseif v~=nil then
+    if not protected(update_state,s,c,d,rec,e.component,spec[1],spec[2],v,type(state)=="table" and state.unit or nil) then healthy=false end
+   end
   end
  end
+ return healthy
 end
 local function refresh(s,c,d,rec,rebuild)
  if not current(s,c) then return end
  if rebuild then rec.rebuild_epoch=c.epoch end
- if rec.snapshot_pending==c.epoch then return end
+ if rec.snapshot_pending==c.epoch then
+  if socket.gettime()-(rec.snapshot_at or 0)>45 then put(c,c.prefix.."/"..d.id.."/available","offline") end
+  return
+ end
  local epoch=c.epoch
- rec.snapshot_pending=epoch
+ rec.snapshot_pending=epoch;rec.snapshot_at=socket.gettime()
  local ok=pcall(function() d.thread:queue_event(function()
   if rec.snapshot_pending==epoch then rec.snapshot_pending=nil end
   if not current(s,c) or c.epoch~=epoch or s.devices[d.id]~=rec then return end
-  protected(function()
+  local good,healthy=protected(function()
    if rec.rebuild_epoch==epoch then
     register(s,c,d,rec)
     rec.rebuild_epoch=nil
    end
-   snapshot(s,c,d,rec)
-   if exported(d) and next(rec.entities) then put(c,c.prefix.."/"..d.id.."/available","online") end
+   return snapshot(s,c,d,rec)
   end)
+  if current(s,c) and c.epoch==epoch and exported(d) and next(rec.entities) then
+   put(c,c.prefix.."/"..d.id.."/available",good and healthy and "online" or "offline")
+  end
  end) end)
- if not ok and rec.snapshot_pending==epoch then rec.snapshot_pending=nil end
+ if not ok and rec.snapshot_pending==epoch then
+  rec.snapshot_pending=nil
+  put(c,c.prefix.."/"..d.id.."/available","offline")
+ end
 end
 local function hook_device(s,d,rec)
  -- The SDK routes main and component events through this method. Device objects
@@ -328,37 +345,49 @@ local function incoming(s,c,t,payload,retained)
  end)
 end
 local function send_pending(c,sock)
- local n=0
- -- Publish discovery and state before per-device online. Offline flags are highest priority.
- for priority=1,3 do
-  for t,m in pairs(c.pending) do
-   local is_avail=t:sub(-10)=="/available"
-   local p=is_avail and (m.value=="offline" and 1 or 3) or 2
-   if p==priority and n<4 then
-    transport.send(sock,wire.publish(t,m.value,m.retain))
-    if c.pending[t]==m then c.pending[t]=nil end
-    n=n+1
+ local queue={}
+ for t,m in pairs(c.pending) do
+  local p=t:sub(-10)=="/available" and (m.value=="offline" and 1 or 3) or 2
+  queue[#queue+1]={t=t,m=m,p=p}
+ end
+ table.sort(queue,function(a,b) return a.p<b.p or (a.p==b.p and a.m.seq<b.m.seq) end)
+ local n,i=0,1
+ local function send_item(q)
+  if c.cancel or c.pending[q.t]~=q.m then return end
+  transport.send(sock,wire.publish(q.t,q.m.value,q.m.retain));n=n+1
+  local latest=c.pending[q.t]
+  if latest==q.m then c.pending[q.t]=nil
+  elseif latest then c.sequence=c.sequence+1;latest.seq=c.sequence end
+ end
+ local function events(limit)
+  while #c.events>0 and n<limit and not c.cancel do
+   local ev=table.remove(c.events,1)
+   if socket.gettime()-ev.at<=5 then
+    transport.send(sock,wire.publish(ev.topic,ev.value,false));n=n+1
    end
   end
  end
- for _=1,math.min(#c.events,4) do
-  local ev=table.remove(c.events,1);transport.send(sock,wire.publish(ev.topic,ev.value,false))
- end
+ while queue[i] and queue[i].p==1 and n<4 do send_item(queue[i]);i=i+1 end
+ events(2)
+ while queue[i] and n<4 do send_item(queue[i]);i=i+1 end
+ events(4)
 end
 local function run_session(s,c,sock)
  sock:settimeout(5);assert(sock:connect(c.config.host,c.config.port))
  if c.cancel then return end
  transport.send(sock,wire.connect(client_id(c.prefix),c.config.user,c.config.password,c.prefix.."/availability"))
- sock:settimeout(1)
+ sock:settimeout(0.2)
  local buf,phase,deadline="",1,socket.gettime()+10
  local ping,pong,heartbeat,next_snapshot=0,nil,0,0
  local boot,boot_index,connected_at=nil,1,nil
  while not c.cancel do
+  c.progress=socket.gettime()
   if c.stopping then
    send_pending(c,sock)
    if not next(c.pending) or socket.gettime()>c.stop_deadline then c.cancel=true;break end
   end
   local data=transport.read(sock)
+  if c.cancel then break end
   if #data>0 then buf=buf..data else socket.sleep(0.02) end
   while true do
    local h,b,rest=wire.pop(buf)
@@ -428,18 +457,19 @@ end
 local function run(s,c)
  local delay=1
  while not c.cancel and not c.stopping do
-  c.ready=false;c.was_ready=false;c.pending={};c.events={};c.epoch={};c.received={};c.received_order={}
-  local sock=socket.tcp()
+  c.progress=socket.gettime()
+  c.ready=false;c.was_ready=false;c.pending={};c.events={};c.epoch={};c.received={};c.received_order={};c.sequence=0
+  local sock=socket.tcp();c.sock=sock
   if sock then
    local ok,err=pcall(run_session,s,c,sock)
-   pcall(function() sock:close() end)
+   pcall(function() sock:close() end);c.sock=nil
    if not ok and not c.cancel then log.warn("ST Direct MQTT disconnected: "..failure_kind(err).."; reconnecting") end
    if c.stopping then c.cancel=true end
   end
   c.ready=false
   if c.was_ready then delay=1 end
   local until_time=socket.gettime()+delay
-  while not c.cancel and socket.gettime()<until_time do socket.sleep(0.25) end
+  while not c.cancel and socket.gettime()<until_time do c.progress=socket.gettime();socket.sleep(0.25) end
   delay=math.min(30,delay*2)
  end
 end
@@ -458,22 +488,37 @@ local function reconfigure(s)
   if old.ready then old.stopping=true;old.stop_deadline=socket.gettime()+3;old.events={} else old.cancel=true end
  end
  if not chosen then return end
- s.starting_generation=generation
+ s.starting_generation=generation;s.starting_at=socket.gettime()
  local spawned=pcall(cosock.spawn,function()
   while s.worker do socket.sleep(0.25) end
   if generation~=s.generation then return end
-  local c={config=chosen,prefix="st-direct/"..chosen.site.."/"..s.family,ready=false,pending={},events={}}
+  local c={config=chosen,prefix="st-direct/"..chosen.site.."/"..s.family,ready=false,pending={},events={},progress=socket.gettime()}
   s.worker=c;s.session=c;s.starting_generation=nil
   local ok,err=pcall(run,s,c)
   if s.session==c then s.session=nil end
-  s.worker=nil
+  if s.worker==c then s.worker=nil end
   if not ok then log.warn("ST Direct worker ended: "..failure_kind(err)) end
  end,"st-direct-mqtt")
  if not spawned and s.starting_generation==generation then s.starting_generation=nil end
 end
+local function watchdog(s)
+ local c=s.worker
+ if c and socket.gettime()-c.progress>40 then
+  c.cancel=true;c.ready=false
+  if c.sock then pcall(function() c.sock:close() end) end
+ elseif not c then
+  if s.starting_generation and socket.gettime()-(s.starting_at or 0)>40 then s.starting_generation=nil end
+  reconfigure(s)
+ end
+end
+local function start_watchdog(s,driver)
+ if not s.watchdog and type(driver.call_on_schedule)=="function" then
+  s.watchdog=pcall(function() driver:call_on_schedule(5,function() protected(watchdog,s) end,"st-direct-watchdog") end)
+ end
+end
 local function track(s,driver,d)
  if not trackable(s,d) then return end
- s.driver=driver
+ s.driver=driver;start_watchdog(s,driver)
  local rec=s.devices[d.id]
  if not rec or rec.device~=d then
   rec={device=d,entities={},colors={}}
@@ -658,6 +703,7 @@ function M.attach(driver,family)
   for _,d in ipairs(absent) do removed(s,d);s.missing[d.id]=nil end
   reconfigure(s)
  end
+ start_watchdog(s,driver)
  driver:call_on_schedule(3,function() protected(scan) end,"st-direct-inventory")
  if family=="st-zigbee-switch" then
   driver:call_on_schedule(10,function()
