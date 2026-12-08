@@ -1,3 +1,10 @@
+## 0.2.1
+- Stability-only shared MQTT update: independent five-second watchdog for SDK and wonjj lifecycle drivers, cancellation/close after 40 seconds without worker progress, and restart once the prior worker exits. No duplicate session is started while the old worker remains active.
+- Age-ordered coalescing queue with offline priority and fresh button-event quota, at most four queued transmissions per iteration; drop button events delayed more than five seconds. Use a positive 200 ms socket read timeout.
+- Isolate cache reads and state synchronization failures to the affected device, retry on the next snapshot, and flag a queued snapshot overdue after 45 seconds. This is bridge availability, not proof of physical Zigbee health.
+- Preserve OAuth, MQTT settings, device/driver identities and all existing controls. Constrain ZCL Sensors package size using whitespace-only compaction of reviewed own Lua modules.
+- Mock runtime tests and build verification do not replace physical hub testing; deploy one family at a time, and verify its heartbeat and state reports.
+
 ## 0.2.0
 - Add Samsung account OAuth as the default authentication method using pinned official CLI PKCE, refresh and credential storage; preserve optional temporary PAT fallback.
 - Headless HA ingress login: open official Samsung URL on the phone, then paste the matching localhost callback URL only into the same admin session. No public callback port or password collection.
