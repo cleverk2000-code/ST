@@ -34,6 +34,21 @@ class TestManager(unittest.TestCase):
   self.assertRegex(html,r'name="family" value="zcl-plugs" checked')
   self.assertRegex(html,r'name="family" value="zcl-controls">')
   self.assertNotRegex(html,r'name="family" value="zcl-controls" checked')
+ def test_presence_general_1_opt_in(self):
+  fam="ef00-presence-general-1";ch="00000000-0000-4000-8000-000000000002"
+  self.assertEqual(len(m.FAMILIES),9)
+  self.assertIn(fam,m.FAMILIES)
+  self.assertNotIn(fam,m.DEFAULT_FAMILIES)
+  with self.assertRaises(ValueError):m.make_plan([fam],[],[],[],ch)
+  p=m.make_plan([fam],[],[],[],ch,True)[0]
+  self.assertEqual(p["mode"],"new")
+  self.assertNotEqual(p["key"],m.load_build().package_key("ef00-presence-general-2"))
+  import webapp
+  from flask import render_template_string
+  with webapp.app.test_request_context():
+   html=render_template_string(webapp.PAGE,families=m.FAMILIES,default_families=m.DEFAULT_FAMILIES)
+  self.assertRegex(html,r'name="family" value="ef00-presence-general-1">')
+  self.assertNotRegex(html,r'name="family" value="ef00-presence-general-1" checked')
  def test_target_persistence(self):
   from unittest.mock import patch
   h="00000000-0000-4000-8000-000000000001";c="00000000-0000-4000-8000-000000000002";other="00000000-0000-4000-8000-000000000003"
