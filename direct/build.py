@@ -63,6 +63,7 @@ def compact_yaml(data):
     except (TypeError,ValueError):pass
     options.append(yaml.safe_dump(obj,allow_unicode=True,sort_keys=False,default_flow_style=True,width=1000000).encode("utf-8"))
     options.append(yaml.safe_dump(obj,allow_unicode=True,sort_keys=False,default_flow_style=None,width=1000000).encode("utf-8"))
+    options.extend([candidate.rstrip(b"\n") for candidate in options if candidate.endswith(b"\n")])
     valid=[]
     for candidate in options:
         try:
@@ -127,6 +128,38 @@ def patch_driver(data,family,verify=True):
     src=data.decode("utf-8")
     if src.count(ANCHOR)!=1 or src.count("n:run()")!=1:raise ValueError("Unknown upstream entry point")
     return src.replace(ANCHOR,'\nrequire("st_mqtt.bridge").wrap(bv,"'+family+'")\n'+ANCHOR,1)
+
+# Compact only repository-owned short-string Lua. Verify that the entire
+# token stream is unchanged, not just that the resulting code parses.
+LUA_TOKEN=re.compile(r"""--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|0[xX][0-9a-fA-F]+(?:\.(?!\.)[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|(?:\d+(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|\.{2,3}|==|~=|<=|>=|//|<<|>>|::|[^\s]""")
+def compact_overlay_lua(data):
+    if re.search(r"\[=*\[|\\\n|\\z",data):
+        raise ValueError("Review multiline Lua before compacting")
+    def tokens(text):
+        return [tok for tok in LUA_TOKEN.findall(text) if not tok.startswith("--")]
+    def squash(block):
+        seq=tokens(block)
+        if not seq:return ""
+        def separator(a,b):
+            # Lua's numeral scanner rejects adjacent letters and dots
+            # rather than always treating them as a new token (0and, 0..).
+            if (a[0].isdigit() or a.startswith(".") and a[1:2].isdigit()) and (b[0].isalpha() or b[0] in "_."):return " "
+            return "" if LUA_TOKEN.findall(a+b)==[a,b] else " "
+        joined=seq[0]+"".join(separator(a,b)+b for a,b in zip(seq,seq[1:]))
+        return joined+"\n"
+    # Preserve the exact two multiline stitch points used by the manager.
+    anchors={" local chosen,invalid=nil,false"," for _,rec in pairs(s.devices) do"}
+    parts=[];pending=[]
+    for line in data.splitlines():
+        if line in anchors or line.startswith(" if invalid then chosen=nil;log.warn("):
+            parts.extend([squash("\n".join(pending)),line+"\n"]);pending=[]
+        else:pending.append(line)
+    parts.append(squash("\n".join(pending)))
+    packed="".join(parts)
+    if re.search(r"\[=*\[",packed) or tokens(packed)!=tokens(data):
+        raise ValueError("Lua token stream differs after compaction")
+    return packed
+
 def copy_bridge_modules(module,family):
     # The query feature is only valid for the two fingerprints in this package.
     # Other packages keep the 0.1.4 overlay and avoid spending scarce SDK package bytes.
@@ -140,14 +173,7 @@ def copy_bridge_modules(module,family):
         data=re.sub(pattern,lambda m:m.group(1) if family=="st-zigbee-switch" else "",data)
         if "-- TUYA_POWER_RESTORE_BEGIN" in data or "-- TUYA_POWER_RESTORE_END" in data:
             raise ValueError("Unbalanced power restore markers")
-        # Only our short-string Lua modules: remove comments/indentation, not tokens.
-        # Keep the two exact anchors used by the manager's local MQTT config patch.
-        if family=="zcl-sensors":
-            if re.search(r"\[=*\[|\\\n|\\z",data):
-                raise ValueError("Review multiline Lua before compacting "+p.name)
-            data=re.sub(r"(?m)^[ \t]*--[^\n]*\n","",data)
-            anchors={" local chosen,invalid=nil,false"," for _,rec in pairs(s.devices) do"}
-            data="\n".join(line if line in anchors or line.startswith(" if invalid then chosen=nil;log.warn(") else line.lstrip(" \t") for line in data.split("\n"))
+        if family=="zcl-sensors":data=compact_overlay_lua(data)
         (module/p.name).write_bytes(data.encode("utf-8"))
 def archive_path(cache):
     cache.mkdir(parents=True,exist_ok=True)

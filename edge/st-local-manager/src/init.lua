@@ -33,6 +33,7 @@ end
 local function queue(c, topic, value, retain)
   -- State messages are coalesced; never queue physical commands.
   c.queue[topic]={value=tostring(value),retain=retain==true}
+  if c.ready then transport.signal(c.wake) end
 end
 local function button(d, component)
   local comp=d.profile.components[component]
@@ -139,7 +140,7 @@ local function report(capability,d,command)
   if not field or not spec[field] or value==nil then return end
   if field=="button" then
     -- Event payload is never retained. Drop offline events instead of replaying.
-    if ctx.ready and #ctx.events<64 then ctx.events[#ctx.events+1]={topic=base(ctx,id).."/button/state",value=json.encode({event_type=value})} end
+    if ctx.ready and #ctx.events<64 then ctx.events[#ctx.events+1]={topic=base(ctx,id).."/button/state",value=json.encode({event_type=value})};transport.signal(ctx.wake) end
     return
   end
   queue(ctx,base(ctx,id).."/"..field.."/state",value,true)
@@ -160,11 +161,12 @@ local function session(c,s)
   local raw=c.device.id:gsub("-","")
   transport.send(s,wire.connect("stlm-"..raw:sub(1,9)..raw:sub(-9),p.user,p.password,c.prefix.."/availability"))
   s:settimeout(1)
+  c.wake=transport.open_wake(socket)
   local buf,phase,deadline="",1,socket.gettime()+10
   local ping,pong,heartbeat=0,nil,0
   while current(c) do
-    local chunk=transport.read(s)
-    if #chunk>0 then buf=buf..chunk else socket.sleep(0.02) end
+    local chunk=transport.wait(socket,s,c.wake,1,phase==3 and (next(c.queue) or #c.events>0))
+    if #chunk>0 then buf=buf..chunk end
     while true do
       local h,b,rest=wire.pop(buf)
       if not h then break end
@@ -233,7 +235,9 @@ local function loop(c)
     c.ready=false;c.was_ready=false
     local s=socket.tcp()
     if s then
-      local ok=pcall(session,c,s);pcall(function() s:close() end)
+      local ok=pcall(session,c,s)
+      transport.close_wake(c.wake);c.wake=nil
+      pcall(function() s:close() end)
       if not ok and current(c) then log.warn("ST Local Manager session ended; reconnecting") end
     end
     c.ready=false;c.queue={};c.events={}
@@ -247,7 +251,7 @@ local function restart(d)
   if d.device_network_id~=C.manager_dni then return end
   generation=generation+1
   local g=generation
-  if ctx then ctx.cancel=true end
+  if ctx then ctx.cancel=true;transport.signal(ctx.wake) end
   ctx=nil
   local p=config(d)
   if not p then return end
@@ -289,7 +293,7 @@ local function info_changed(_,d,_,args)
 end
 local function removed(_,d)
   if d.device_network_id==C.manager_dni then
-    generation=generation+1;if ctx then ctx.cancel=true end;ctx=nil
+    generation=generation+1;if ctx then ctx.cancel=true;transport.signal(ctx.wake) end;ctx=nil
   else
     local id=physical(d);local spec=active(d)
     if id and spec and ctx then invalidate(ctx,id,spec) end

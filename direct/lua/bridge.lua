@@ -58,6 +58,7 @@ local function put(c,t,v,retain)
   local old=c.pending[t]
   c.sequence=(c.sequence or 0)+1
   c.pending[t]={value=v,retain=retain~=false,seq=old and old.seq or c.sequence}
+  transport.signal(c.wake)
  end
 end
 local function current(s,c) return s.session==c and c.ready and not c.cancel and not c.stopping end
@@ -201,7 +202,7 @@ local function update_state(s,c,d,rec,component,cap,attr,value,unit)
   if e.component==component then
    if cap=="button" and attr=="button" and e.config.state_topic and e.config.device_class=="button" then
     local v=model.state("button",value)
-    if v and #c.events<128 then c.events[#c.events+1]={topic=e.base.."/state/button",value=json.encode({event_type=v}),id=d.id,at=socket.gettime()} end
+    if v and #c.events<128 then c.events[#c.events+1]={topic=e.base.."/state/button",value=json.encode({event_type=v}),id=d.id,at=socket.gettime()};transport.signal(c.wake) end
    end
    for field,spec in pairs(e.reads) do
     if spec[1]==cap and spec[2]==attr then
@@ -377,6 +378,7 @@ local function run_session(s,c,sock)
  if c.cancel then return end
  transport.send(sock,wire.connect(client_id(c.prefix),c.config.user,c.config.password,c.prefix.."/availability"))
  sock:settimeout(0.2)
+ c.wake=transport.open_wake(socket)
  local buf,phase,deadline="",1,socket.gettime()+10
  local ping,pong,heartbeat,next_snapshot=0,nil,0,0
  local boot,boot_index,connected_at=nil,1,nil
@@ -386,9 +388,9 @@ local function run_session(s,c,sock)
    send_pending(c,sock)
    if not next(c.pending) or socket.gettime()>c.stop_deadline then c.cancel=true;break end
   end
-  local data=transport.read(sock)
+  local data=transport.wait(socket,sock,c.wake,0.2,phase==3 and not boot and (c.stopping or next(c.pending) or #c.events>0))
   if c.cancel then break end
-  if #data>0 then buf=buf..data else socket.sleep(0.02) end
+  if #data>0 then buf=buf..data end
   while true do
    local h,b,rest=wire.pop(buf)
    if not h then break end
@@ -462,6 +464,7 @@ local function run(s,c)
   local sock=socket.tcp();c.sock=sock
   if sock then
    local ok,err=pcall(run_session,s,c,sock)
+   transport.close_wake(c.wake);c.wake=nil
    pcall(function() sock:close() end);c.sock=nil
    if not ok and not c.cancel then log.warn("ST Direct MQTT disconnected: "..failure_kind(err).."; reconnecting") end
    if c.stopping then c.cancel=true end
@@ -486,6 +489,7 @@ local function reconfigure(s)
  if s.session then
   local old=s.session
   if old.ready then old.stopping=true;old.stop_deadline=socket.gettime()+3;old.events={} else old.cancel=true end
+   transport.signal(old.wake)
  end
  if not chosen then return end
  s.starting_generation=generation;s.starting_at=socket.gettime()
