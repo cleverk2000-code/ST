@@ -140,7 +140,12 @@ def compact_overlay_lua(data):
     def squash(block):
         seq=tokens(block)
         if not seq:return ""
-        joined=seq[0]+"".join(("" if LUA_TOKEN.findall(a+b)==[a,b] else " ")+b for a,b in zip(seq,seq[1:]))
+        def separator(a,b):
+            # Lua's numeral scanner rejects adjacent letters and dots
+            # rather than always treating them as a new token (0and, 0..).
+            if (a[0].isdigit() or a.startswith(".") and a[1:2].isdigit()) and (b[0].isalpha() or b[0] in "_."):return " "
+            return "" if LUA_TOKEN.findall(a+b)==[a,b] else " "
+        joined=seq[0]+"".join(separator(a,b)+b for a,b in zip(seq,seq[1:]))
         return joined+"\n"
     # Preserve the exact two multiline stitch points used by the manager.
     anchors={" local chosen,invalid=nil,false"," for _,rec in pairs(s.devices) do"}
