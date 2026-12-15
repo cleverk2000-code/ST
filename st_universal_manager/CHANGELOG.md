@@ -1,3 +1,8 @@
+## 0.2.3
+- Pin the driver builder to the MQTT event-wakeup revision. Queued sensor, state and button reports can wake the existing MQTT worker on supported hubs rather than waiting for an idle read timeout. Keep the existing read loop as a fallback if local wakeup sockets are unavailable.
+- Retain all supported sensor profiles while compacting the largest package. No changes to MQTT topics, package keys, credentials or device assignments.
+- Updating the add-on alone does not deploy drivers. Check existing drivers, run the preflight build and update the selected existing families in the manager. Verify one family on the physical hub before rolling out the others.
+
 ## 0.2.1
 - Stability-only shared MQTT update: independent five-second watchdog for SDK and wonjj lifecycle drivers, cancellation/close after 40 seconds without worker progress, and restart once the prior worker exits. No duplicate session is started while the old worker remains active.
 - Age-ordered coalescing queue with offline priority and fresh button-event quota, at most four queued transmissions per iteration; drop button events delayed more than five seconds. Use a positive 200 ms socket read timeout.
