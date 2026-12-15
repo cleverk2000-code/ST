@@ -24,7 +24,8 @@ jobs:
       - run: python universal/repair_profiles.py /tmp/st-universal --check
       - run: python universal/compact_package.py /tmp/st-universal/zcl-sensors
       - run: sudo apt-get update && sudo apt-get install -y lua5.3
-      - run: lua5.3 direct/tests/test_model.lua && lua5.3 direct/tests/test_runtime.lua
+      - run: lua5.3 direct/tests/test_model.lua && lua5.3 direct/tests/test_runtime.lua && lua5.3 direct/tests/test_wakeup.lua
+      - run: find edge -name '*.lua' -exec luac5.3 -p {} \;
       - run: find /tmp/st-universal -name '*.lua' -not -path '*/test/*' -not -path '*/tests/*' -exec luac5.3 -p {} \;
       - uses: actions/upload-artifact@v4
         with:

@@ -79,9 +79,10 @@ local function run_session(ctx, sock)
   local buffer, phase, deadline = "", "connack", socket.gettime() + 8
   local next_ping, pong_deadline, next_heartbeat = 0, nil, 0
   sock:settimeout(1)
+  ctx.wake=transport.open_wake(socket)
   while current(ctx) do
-    local data = transport.read(sock)
-    if #data > 0 then buffer = buffer .. data else socket.sleep(0.02) end
+    local data = transport.wait(socket,sock,ctx.wake,1,phase=="ready" and ctx.pending~=nil)
+    if #data > 0 then buffer = buffer .. data end
     while true do
       local h, body, remaining = wire.pop(buffer)
       if not h then break end
@@ -154,6 +155,7 @@ local function worker(ctx)
     local sock = socket.tcp()
     if sock then
       local ok, err = pcall(run_session, ctx, sock)
+      transport.close_wake(ctx.wake);ctx.wake=nil
       sock:close()
       if not ok and current(ctx) then
         -- Do not log credentials or raw MQTT packets.
@@ -180,7 +182,7 @@ end
 
 local function stop(device)
   local old = contexts[device.id]
-  if old then old.cancel = true; contexts[device.id] = nil end
+  if old then old.cancel = true; contexts[device.id] = nil; transport.signal(old.wake) end
   return workers[device.id]
 end
 
@@ -216,6 +218,7 @@ local function report(value)
     local ctx = contexts[device.id]
     if not ctx or ctx.config.cover then return end
     ctx.pending = value
+    if ctx.connected then transport.signal(ctx.wake) end
     device:emit_event(cap.switch.switch[value]())
   end
 end
@@ -228,6 +231,7 @@ local function shade_report(_, device, command)
   local state = wire.shade_state(level)
   if not state then return end
   ctx.pending = state
+  if ctx.connected then transport.signal(ctx.wake) end
   device:emit_component_event(device.profile.components.shadeReport, cap.switchLevel.level(level))
 end
 
