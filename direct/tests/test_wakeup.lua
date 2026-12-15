@@ -29,13 +29,13 @@ for _,path in ipairs(paths) do
   else error("select unavailable") end
  end
  w=assert(M.open_wake(sock))
- assert(M.wait(sock,tcp,w,0.2,false)=="" and sent==1 and drained==1 and reads==0 and not w.queued)
+ assert(M.wait(sock,tcp,w,0.2,false)=="" and sent==1 and drained==1 and reads==0 and not w.q)
  mode="both";M.signal(w)
  assert(M.wait(sock,tcp,w,0.2,true)=="x" and sent==2 and drained==2 and reads==1)
  mode="idle"
  assert(M.wait(sock,tcp,w,0.2,false)=="" and reads==1 and sleeps==0)
  mode="failed"
- assert(M.wait(sock,tcp,w,0.2,false)=="x" and w.closed and closed==2)
+ assert(M.wait(sock,tcp,w,0.2,false)=="x" and w.done and closed==2)
  M.close_wake(w);M.signal(w)
  assert(closed==2 and sent==2)
  assert(M.open_wake({})==nil)

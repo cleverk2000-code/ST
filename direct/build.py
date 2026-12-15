@@ -63,6 +63,7 @@ def compact_yaml(data):
     except (TypeError,ValueError):pass
     options.append(yaml.safe_dump(obj,allow_unicode=True,sort_keys=False,default_flow_style=True,width=1000000).encode("utf-8"))
     options.append(yaml.safe_dump(obj,allow_unicode=True,sort_keys=False,default_flow_style=None,width=1000000).encode("utf-8"))
+    options.extend([candidate.rstrip(b"\n") for candidate in options if candidate.endswith(b"\n")])
     valid=[]
     for candidate in options:
         try:
